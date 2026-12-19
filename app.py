@@ -108,7 +108,7 @@ class App:
             self.set_games(json.load(open(gp)))
         if not (user and self.cfg["stockfish"]):
             self.nb.select(self.t_set); self.status("Welcome! Connect chess.com and set the Stockfish path.")
-        self.poll(); r.protocol("WM_DELETE_WINDOW", self.close); r.mainloop()
+        self.test_engine(quiet=True); self.poll(); r.protocol("WM_DELETE_WINDOW", self.close); r.mainloop()
 
     # ---------------------------------------------------------------- helpers
     def ui(self, fn): self.q.put(fn)
@@ -126,6 +126,28 @@ class App:
     def close(self):
         if self.live_stop: self.live_stop.set()
         self.root.destroy()
+
+    def fail(self, title, e):
+        import traceback
+        log = os.path.join(HOME, "log.txt")
+        try: open(log, "a").write("".join(traceback.format_exception(type(e), e, e.__traceback__)) + "\n")
+        except OSError: pass
+        self.status(f"{title}: {e}")
+        messagebox.showerror(title, f"{type(e).__name__}: {e}\n\nDetails saved to {log}")
+
+    def test_engine(self, quiet=False):
+        path = self.cfg["stockfish"]
+        if not (path and os.path.exists(path)):
+            return None if quiet else self.need_engine()
+
+        def job():
+            try:
+                eng = cc.open_engine(path); name = eng.id.get("name", "Stockfish"); eng.quit()
+                self.ui(lambda: (self.status(f"Engine OK: {name}"),
+                                 None if quiet else messagebox.showinfo("Engine", f"Engine works: {name}")))
+            except Exception as e:
+                self.ui(lambda e=e: self.fail("Engine failed to start", e))
+        threading.Thread(target=job, daemon=True).start()
 
     def need_engine(self):
         if not (self.cfg["stockfish"] and os.path.exists(self.cfg["stockfish"])):
@@ -213,9 +235,7 @@ class App:
 
         def job():
             try:
-                eng = chess.engine.SimpleEngine.popen_uci(self.cfg["stockfish"])
-                try: eng.configure({"Threads": 2})
-                except Exception: pass
+                eng = cc.open_engine(self.cfg["stockfish"])
                 for gi, g in enumerate(games):
                     cb = lambda i, n, gi=gi: self.ui(lambda: self.status(
                         f"Analyzing game {gi + 1}/{len(games)} - move {i}/{n}"))
@@ -223,7 +243,7 @@ class App:
                 eng.quit()
                 self.ui(lambda: self.done(games))
             except Exception as e:
-                msg = str(e); self.ui(lambda: self.status(f"Analysis failed: {msg}"))
+                self.ui(lambda e=e: self.fail("Analysis failed", e))
             finally:
                 self.busy = False
         threading.Thread(target=job, daemon=True).start()
@@ -329,7 +349,7 @@ class App:
         self.live_btn = ttk.Button(f, text="Start live coach (select board)", command=self.toggle_live)
         self.live_btn.pack(pady=12)
         self.lbig = tk.Label(f, text="Not running", font=("Helvetica", 34, "bold"), bg=BG, fg=FG); self.lbig.pack()
-        self.lsub = tk.Label(f, text="Show a game at the starting position after you pick the board.",
+        self.lsub = tk.Label(f, text="Open a NEW game (board at the starting position), click Start, then drag a box over just the 8x8 board.",
                              bg=BG, fg="#bbb", font=("Helvetica", 12), wraplength=600); self.lsub.pack(pady=6)
         self.llog = tk.Text(f, bg=PANEL, fg="#ddd", font=("Courier", 12), state="disabled", bd=0)
         self.llog.pack(fill="both", expand=True, padx=10, pady=10)
@@ -370,7 +390,12 @@ class App:
         return {"left": mon["left"] + int(x0 * k), "top": mon["top"] + int(y0 * k), "width": side, "height": side}
 
     def live_event(self, kind, d):
-        if kind == "status": self.lsub.config(text=d)
+        if kind == "status":
+            self.lsub.config(text=d)
+            if d.startswith("Error"):
+                self.status(d); messagebox.showerror("Live coach stopped", d)
+                if self.live_stop: self.live_stop.set(); self.live_stop = None
+                self.live_btn.config(text="Start live coach (select board)")
         elif kind == "reset":
             self.lbig.config(text="New game", fg=FG); self.lsub.config(text=d)
             self.llog.config(state="normal"); self.llog.delete("1.0", "end"); self.llog.config(state="disabled")
@@ -397,6 +422,7 @@ class App:
         ttk.Entry(box, textvariable=self.v_sf, width=50).grid(row=5, column=0, sticky="w")
         ttk.Button(box, text="Browse", command=lambda: self.v_sf.set(filedialog.askopenfilename() or self.v_sf.get())).grid(row=5, column=1, padx=8)
         ttk.Button(box, text="Get Stockfish", command=lambda: webbrowser.open("https://stockfishchess.org/download/")).grid(row=5, column=2)
+        ttk.Button(box, text="Test engine", command=lambda: (self.save_cfg(), self.test_engine())).grid(row=5, column=3, padx=8)
         ttk.Label(box, text="Seconds per position (higher = more accurate, slower)").grid(row=6, column=0, sticky="w", pady=(12, 0))
         ttk.Entry(box, textvariable=self.v_time, width=8).grid(row=7, column=0, sticky="w")
         ttk.Label(box, text="Months of games to sync").grid(row=8, column=0, sticky="w", pady=(12, 0))

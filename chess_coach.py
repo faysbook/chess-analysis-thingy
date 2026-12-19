@@ -17,7 +17,7 @@ USE
     it and then follows the game, rating both sides' moves as they happen.
   - New game (starting position shown again) resets automatically.
 """
-import argparse, math, queue, shutil, sys, threading, time
+import argparse, math, queue, shutil, subprocess, sys, threading, time
 import tkinter as tk
 
 import chess, chess.engine
@@ -147,6 +147,17 @@ def find_moves(board, obs):
 
 
 # ----------------------------------------------------------------- analysis
+def open_engine(path):
+    """Start Stockfish without popping up a console window (needed for windowed Windows apps)."""
+    kw = {"stderr": subprocess.DEVNULL}
+    if sys.platform.startswith("win"):
+        kw["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
+    eng = chess.engine.SimpleEngine.popen_uci(path, **kw)
+    try: eng.configure({"Threads": 2})
+    except Exception: pass
+    return eng
+
+
 def wp(cp):  # win probability (%) from centipawns, chess.com-style curve
     return 50 + 50 * (2 / (1 + math.exp(-0.00368208 * cp)) - 1)
 
@@ -211,9 +222,8 @@ def fmt_eval(cp_white):
 # ----------------------------------------------------------------- worker thread
 def worker(args, q, region, stop):
     try:
-        engine = chess.engine.SimpleEngine.popen_uci(args.stockfish)
-        try: engine.configure({"Threads": 2})
-        except Exception: pass
+        engine = open_engine(args.stockfish)
+        last_n = -1
         board, lines, tmpl, white_bottom = chess.Board(), [], None, True
         last_obs, stable, opp_erred = None, 0, False
         q.put(("status", "Waiting for the starting position on screen..."))
@@ -229,6 +239,11 @@ def worker(args, q, region, stop):
                         q.put(("reset", "You are " + ("White" if white_bottom else "Black") + ". Make a move!"))
                     continue
                 if tmpl is None:
+                    n = sum(b is not None for _, b in cells)
+                    if n != last_n:
+                        last_n = n
+                        q.put(("status", f"Waiting for the starting position... I can see {n} pieces (a new game "
+                                         "has 32 in the starting layout). Make sure the box covers only the 8x8 board."))
                     continue
                 obs = observe(cells, tmpl, white_bottom)
                 if obs == placement(board):
@@ -254,7 +269,7 @@ def worker(args, q, region, stop):
                                         best=before.san(before_lines[0][0]), eval=fmt_eval(cp_w))))
         engine.quit()
     except Exception as e:
-        q.put(("status", f"Error: {e}"))
+        q.put(("status", f"Error: {type(e).__name__}: {e}"))
 
 
 # ----------------------------------------------------------------- UI
